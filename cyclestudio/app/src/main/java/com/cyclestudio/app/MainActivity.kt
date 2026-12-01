@@ -432,6 +432,10 @@ class MainActivity : AppCompatActivity() {
         window.attributes = window.attributes.apply {
             screenBrightness = 0.14f
         }
+        // Stop wheel sensor polling so the Peloton flywheel LED stops blinking immediately during screensaver!
+        if (!RideSessionManager.session.value.isRecording || RideSessionManager.session.value.isPaused) {
+            RideSessionManager.sensorClient.stop()
+        }
     }
 
     private fun startScreensaverManually() {
@@ -478,6 +482,10 @@ class MainActivity : AppCompatActivity() {
             screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         }
         restoreSystemScreenTimeout()
+        // Immediately reconnect 30 Hz Peloton flywheel sensor on wake from screensaver
+        if (RideSessionManager.telemetry.value.status != ConnectionStatus.SIMULATOR) {
+            RideSessionManager.sensorClient.start()
+        }
         if (::screensaverOverlay.isInitialized && screensaverOverlay.visibility == View.VISIBLE) {
             screensaverOverlay.animate().cancel()
             screensaverOverlay.animate().alpha(0f).setDuration(180L).withEndAction {

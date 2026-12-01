@@ -142,7 +142,7 @@ class ScreensaverOverlayView(context: Context) : FrameLayout(context) {
         contentWrap.addView(goalBox)
 
         hintTv = TextView(context).apply {
-            text = "Tap screen or start pedaling to wake"
+            text = "Tap screen to wake"
             textSize = 14f
             setTextColor(Color.parseColor("#64748B"))
             gravity = Gravity.CENTER
@@ -244,7 +244,7 @@ class ScreensaverOverlayView(context: Context) : FrameLayout(context) {
         }
 
         hintTv.text = if (minutesUntilStandby > 0) {
-            "Tap screen or start pedaling to wake  •  Standby in ${minutesUntilStandby}m"
+            "Tap screen to wake  •  Standby in ${minutesUntilStandby}m"
         } else {
             "Entering standby..."
         }

@@ -40,6 +40,15 @@ object WorkoutRadioPlayer {
     val state: StateFlow<RadioState> = _state.asStateFlow()
 
     private var player: MediaPlayer? = null
+    @Volatile
+    private var musicVolume: Float = 1.0f
+
+    fun getVolume(): Float = musicVolume
+
+    fun setVolume(vol: Float) {
+        musicVolume = vol.coerceIn(0f, 1f)
+        runCatching { player?.setVolume(musicVolume, musicVolume) }
+    }
 
     fun playStation(station: RadioStation) {
         stop()
@@ -52,6 +61,7 @@ object WorkoutRadioPlayer {
                     .build()
             )
             setOnPreparedListener {
+                runCatching { it.setVolume(musicVolume, musicVolume) }
                 it.start()
                 _state.value = RadioState(station, isPlaying = true, isBuffering = false, statusText = "Playing: ${station.name}")
             }
@@ -83,6 +93,12 @@ object WorkoutRadioPlayer {
         } else {
             playStation(stations.first())
         }
+    }
+
+    fun prevStation() {
+        val cur = _state.value.currentStation
+        val idx = if (cur == null) stations.lastIndex else (stations.indexOfFirst { it.id == cur.id } - 1 + stations.size) % stations.size
+        playStation(stations[idx])
     }
 
     fun nextStation() {

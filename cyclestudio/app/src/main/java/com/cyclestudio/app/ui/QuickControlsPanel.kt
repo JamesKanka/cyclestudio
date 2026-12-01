@@ -12,10 +12,12 @@ import android.os.Build
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import com.cyclestudio.app.music.WorkoutRadioPlayer
 import kotlin.math.roundToInt
 
 /**
@@ -161,7 +163,189 @@ object QuickControlsPanel {
         // Divider
         root.addView(View(context).apply {
             setBackgroundColor(Color.parseColor("#1E293B"))
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 2).apply { bottomMargin = 16 }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 2).apply { bottomMargin = 14 }
+        })
+
+        // ==================== WORKOUT MUSIC CONTROL SECTION ====================
+        val musicTop = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 8 }
+        }
+        musicTop.addView(UiKit.makeIconView(context, AppIcon.MUSIC, 16, "#38BDF8").apply {
+            layoutParams = LinearLayout.LayoutParams(16, 16).apply { rightMargin = 8 }
+        })
+        musicTop.addView(UiKit.makeLabel(context, "WORKOUT MUSIC", 12.5f, UiKit.TEXT_MUTED, bold = true).apply {
+            letterSpacing = 0.08f
+        })
+        val musicStationTv = UiKit.makeLabel(context, "Stopped", 13f, "#6EE7B7", bold = true).apply {
+            isSingleLine = true
+            gravity = Gravity.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = 10 }
+        }
+        musicTop.addView(musicStationTv)
+        root.addView(musicTop)
+
+        val musicBtns = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 10 }
+        }
+        lateinit var musicPlayBtn: TextView
+        val stationChips = mutableMapOf<String, TextView>()
+
+        fun syncMusicUi() {
+            val st = WorkoutRadioPlayer.state.value
+            val stName = st.currentStation?.name ?: "Workout Radio"
+            musicStationTv.text = when {
+                st.isBuffering -> "Connecting: $stName..."
+                st.isPlaying -> stName
+                st.currentStation != null -> "Paused: $stName"
+                else -> "Tap Play for Radio"
+            }
+            musicStationTv.setTextColor(
+                Color.parseColor(
+                    when {
+                        st.isBuffering -> "#FACC15"
+                        st.isPlaying -> "#6EE7B7"
+                        else -> "#94A3B8"
+                    }
+                )
+            )
+            musicPlayBtn.text = if (st.isPlaying) "Pause" else "Play"
+            musicPlayBtn.background = if (st.isPlaying) UiKit.pillDrawable("#059669", "#34D399") else UiKit.pillDrawable("#0EA5E9", "#38BDF8")
+            for ((id, chip) in stationChips) {
+                val active = st.currentStation?.id == id
+                val accent = WorkoutRadioPlayer.stations.firstOrNull { it.id == id }?.accentHex ?: "#38BDF8"
+                chip.background = if (active) UiKit.pillDrawable("#142235", accent) else UiKit.pillDrawable("#0D121A", "#334155")
+                chip.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#94A3B8"))
+            }
+        }
+
+        fun makeMusicBtn(label: String, bg: String, border: String, weight: Float, marginLeft: Int = 0, onClick: () -> Unit): TextView {
+            return TextView(context).apply {
+                text = label
+                textSize = 13f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                setPadding(12, 10, 12, 10)
+                background = UiKit.pillDrawable(bg, border)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, weight).apply {
+                    if (marginLeft > 0) leftMargin = marginLeft
+                }
+                setOnClickListener {
+                    onClick()
+                    syncMusicUi()
+                }
+            }
+        }
+
+        val prevBtn = makeMusicBtn("‹ Prev", "#1E293B", "#475569", 1f) { WorkoutRadioPlayer.prevStation() }
+        musicPlayBtn = makeMusicBtn("Play", "#0EA5E9", "#38BDF8", 1.35f, 8) { WorkoutRadioPlayer.togglePlayPause() }
+        val nextBtn = makeMusicBtn("Next ›", "#1E293B", "#475569", 1f, 8) { WorkoutRadioPlayer.nextStation() }
+        val stopBtn = makeMusicBtn("Stop", "#2A1216", "#7F1D1D", 0.85f, 8) { WorkoutRadioPlayer.stop() }
+        musicBtns.addView(prevBtn)
+        musicBtns.addView(musicPlayBtn)
+        musicBtns.addView(nextBtn)
+        musicBtns.addView(stopBtn)
+        root.addView(musicBtns)
+
+        // Quick station chips (easy 1-tap switch while watching SmartTube!)
+        val chipRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        for (station in WorkoutRadioPlayer.stations) {
+            val shortName = station.name.substringBefore(" ")
+            val chip = TextView(context).apply {
+                text = shortName
+                textSize = 11.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(Color.parseColor("#94A3B8"))
+                setPadding(12, 6, 12, 6)
+                background = UiKit.pillDrawable("#0D121A", "#334155")
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = 6 }
+                setOnClickListener {
+                    WorkoutRadioPlayer.playStation(station)
+                    syncMusicUi()
+                }
+            }
+            stationChips[station.id] = chip
+            chipRow.addView(chip)
+        }
+        val chipScroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 10 }
+            addView(chipRow)
+        }
+        root.addView(chipScroll)
+
+        // Independent Music Mix slider (handy for mixing Workout Radio underneath SmartTube!)
+        val mixRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 16 }
+        }
+        val initMixPct = (WorkoutRadioPlayer.getVolume() * 100f).roundToInt().coerceIn(0, 100)
+        val mixLabel = UiKit.makeLabel(context, "Music Mix $initMixPct%", 12f, "#94A3B8", bold = true).apply {
+            layoutParams = LinearLayout.LayoutParams(124, LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+        val mixSeek = SeekBar(context).apply {
+            max = 100
+            progress = initMixPct
+            progressTintList = ColorStateList.valueOf(Color.parseColor("#34D399"))
+            thumbTintList = ColorStateList.valueOf(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        WorkoutRadioPlayer.setVolume(progress / 100f)
+                        mixLabel.text = "Music Mix $progress%"
+                    }
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+            })
+        }
+        mixRow.addView(mixLabel)
+        mixRow.addView(mixSeek)
+        root.addView(mixRow)
+
+        // Live-refresh music status while popover stays open (handles async buffering -> playing transition)
+        syncMusicUi()
+        val pollMusic = object : Runnable {
+            override fun run() {
+                if (!root.isAttachedToWindow) return
+                syncMusicUi()
+                root.postDelayed(this, 450L)
+            }
+        }
+        root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                root.postDelayed(pollMusic, 450L)
+            }
+            override fun onViewDetachedFromWindow(v: View) {
+                root.removeCallbacks(pollMusic)
+            }
+        })
+
+        // Divider
+        root.addView(View(context).apply {
+            setBackgroundColor(Color.parseColor("#1E293B"))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 2).apply { bottomMargin = 14 }
         })
 
         // ==================== BRIGHTNESS SECTION ====================
