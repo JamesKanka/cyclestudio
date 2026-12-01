@@ -1,0 +1,19 @@
+# Backups & local secrets/paths
+backups/
+downloads/
+local.properties
+keystore.properties
+release.env
+*.jks
+*.keystore
+*.apk
+
+# Gradle & Android build outputs
+.gradle/
+build/
+**/build/
+*.iml
+.idea/
+.DS_Store
+captures/
+.cxx/

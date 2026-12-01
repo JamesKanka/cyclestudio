@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nav_accessibility_desc">Allows CycleStudio\'s Top Chrome Bar to send the Back action inside SmartTube and other external streaming apps.</string>
+</resources>
