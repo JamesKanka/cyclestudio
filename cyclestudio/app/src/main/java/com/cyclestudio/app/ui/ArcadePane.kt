@@ -695,6 +695,8 @@ class ArcadePane(context: Context) : LinearLayout(context) {
         gameView.configureGrandPrix(gpDurationSec, specs)
     }
 
+    fun isGameRunning(): Boolean = playing
+
     fun onHostPaused() {
         gameView.onHostPaused()
     }

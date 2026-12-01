@@ -24,15 +24,15 @@ import kotlin.math.roundToInt
  */
 object QuickControlsPanel {
 
-    fun showDialog(context: Context) {
+    fun showDialog(context: Context, onStartScreensaver: (() -> Unit)? = null) {
         var dlg: AlertDialog? = null
-        val panel = buildView(context) { dlg?.dismiss() }
+        val panel = buildView(context, onStartScreensaver = onStartScreensaver) { dlg?.dismiss() }
         dlg = AlertDialog.Builder(context).setView(panel).create()
         dlg.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dlg.show()
     }
 
-    fun buildView(context: Context, onClose: () -> Unit): LinearLayout {
+    fun buildView(context: Context, onStartScreensaver: (() -> Unit)? = null, onClose: () -> Unit): LinearLayout {
         val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val maxVol = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         var curVol = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
@@ -251,6 +251,26 @@ object QuickControlsPanel {
             })
         }
         root.addView(presetRow)
+
+        if (onStartScreensaver != null) {
+            root.addView(TextView(context).apply {
+                text = "Start Ambient Screensaver Now"
+                textSize = 13f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(Color.parseColor("#7DD3FC"))
+                gravity = Gravity.CENTER
+                setPadding(16, 11, 16, 11)
+                background = UiKit.pillDrawable("#0C2538", "#38BDF8")
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = 14 }
+                setOnClickListener {
+                    onClose()
+                    onStartScreensaver()
+                }
+            })
+        }
 
         return root
     }

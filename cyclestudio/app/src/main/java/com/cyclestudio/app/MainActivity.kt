@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -57,6 +58,7 @@ import com.cyclestudio.app.ui.PowerSparklineView
 import com.cyclestudio.app.ui.PowerTargetGaugeView
 import com.cyclestudio.app.ui.ProfileDialogs
 import com.cyclestudio.app.ui.QuickControlsPanel
+import com.cyclestudio.app.ui.ScreensaverOverlayView
 import com.cyclestudio.app.ui.UiKit
 import com.cyclestudio.app.ui.VectorIconDrawable
 import com.cyclestudio.app.ui.VideoRidePane
@@ -106,8 +108,16 @@ class MainActivity : AppCompatActivity() {
     private val wkCatButtons = mutableMapOf<String, Button>()
     private val wkDurButtons = mutableMapOf<String, Button>()
 
-    // Full-screen Welcome Overlay
+    // Full-screen Welcome Overlay & Ambient Screensaver (3m idle -> screensaver, 15m idle -> standby)
     private lateinit var welcomeOverlay: WelcomeOverlayView
+    private lateinit var screensaverOverlay: ScreensaverOverlayView
+    private var lastUserActivityMs = System.currentTimeMillis()
+    private var screensaverEnabled = true
+    private var screensaverActive = false
+    private var standbyTriggered = false
+    private var activityResumed = false
+    private val screensaverIdleMs = 3L * 60L * 1000L
+    private val standbyIdleMs = 15L * 60L * 1000L
 
     // Header widgets
     private lateinit var riderPillLayout: LinearLayout
@@ -235,6 +245,8 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 Intent.ACTION_SCREEN_ON -> {
+                    restoreSystemScreenTimeout()
+                    wakeFromScreensaver(resetIdle = true)
                     if (RideSessionManager.telemetry.value.status != ConnectionStatus.SIMULATOR) {
                         RideSessionManager.sensorClient.start()
                     }
@@ -256,6 +268,10 @@ class MainActivity : AppCompatActivity() {
 
         RideSessionManager.init(applicationContext)
         CompanionWebServer.start()
+        screensaverEnabled = getSharedPreferences("cyclestudio_prefs", Context.MODE_PRIVATE)
+            .getBoolean("screensaver_enabled", true)
+        lastUserActivityMs = System.currentTimeMillis()
+        restoreSystemScreenTimeout()
 
         setContentView(buildRootUi())
         enableImmersiveMode()
@@ -274,12 +290,13 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
-        // Live header clock (replaces hidden system bar clock)
+        // Live header clock + Ambient Screensaver (3m) & Hardware Standby (15m) idle watcher
         lifecycleScope.launch {
             val fmt = SimpleDateFormat("h:mm a", Locale.US)
             while (isActive) {
                 clockTv.text = fmt.format(Date())
-                delay(15_000L)
+                checkIdleScreensaverAndStandby()
+                delay(10_000L)
             }
         }
 
@@ -346,6 +363,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        activityResumed = true
+        restoreSystemScreenTimeout()
+        wakeFromScreensaver(resetIdle = true)
         RideSessionManager.setCycleStudioForeground(true)
         videoPane.refreshHubFavoritesShelf()
         if (activeTab == Tab.ARCADE) arcadePane.onHostResumed()
@@ -355,8 +375,128 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        activityResumed = false
         arcadePane.onHostPaused()
         RideSessionManager.setCycleStudioForeground(false)
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.action == MotionEvent.ACTION_DOWN) {
+            if (screensaverActive) {
+                wakeFromScreensaver(resetIdle = true)
+                return true // Consume the waking tap so it doesn't click anything underneath
+            }
+            lastUserActivityMs = System.currentTimeMillis()
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun checkIdleScreensaverAndStandby() {
+        if (!screensaverEnabled || !activityResumed) return
+        val sess = RideSessionManager.session.value
+        val snap = RideSessionManager.telemetry.value
+        val busy = snap.cadenceRpm >= 5 ||
+            (sess.isRecording && !sess.isPaused) ||
+            (::arcadePane.isInitialized && arcadePane.isGameRunning())
+        if (busy) {
+            lastUserActivityMs = System.currentTimeMillis()
+            if (screensaverActive) wakeFromScreensaver(resetIdle = false)
+            return
+        }
+
+        val idleMs = System.currentTimeMillis() - lastUserActivityMs
+        if (idleMs >= standbyIdleMs) {
+            if (!standbyTriggered) enterHardwareStandby()
+        } else if (idleMs >= screensaverIdleMs) {
+            val minsLeft = ((standbyIdleMs - idleMs + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
+            if (!screensaverActive) {
+                enterScreensaver(minsLeft)
+            } else if (::screensaverOverlay.isInitialized) {
+                screensaverOverlay.refresh(minsLeft)
+            }
+        }
+    }
+
+    private fun enterScreensaver(minsUntilStandby: Int) {
+        if (!::screensaverOverlay.isInitialized) return
+        screensaverActive = true
+        standbyTriggered = false
+        screensaverOverlay.setBlackout(false)
+        screensaverOverlay.refresh(minsUntilStandby)
+        screensaverOverlay.alpha = 0f
+        screensaverOverlay.visibility = View.VISIBLE
+        screensaverOverlay.animate().cancel()
+        screensaverOverlay.animate().alpha(1f).setDuration(550L).start()
+
+        // Calm dimmed ambient glow while waiting for 15-minute hardware standby
+        window.attributes = window.attributes.apply {
+            screenBrightness = 0.14f
+        }
+    }
+
+    private fun startScreensaverManually() {
+        // Jump idle clock straight to 3m so screensaver appears now and still enters standby 12 min later
+        lastUserActivityMs = System.currentTimeMillis() - screensaverIdleMs
+        enterScreensaver(((standbyIdleMs - screensaverIdleMs) / 60_000L).toInt().coerceAtLeast(1))
+    }
+
+    private fun enterHardwareStandby() {
+        standbyTriggered = true
+        screensaverActive = true
+        if (::screensaverOverlay.isInitialized) {
+            screensaverOverlay.visibility = View.VISIBLE
+            screensaverOverlay.alpha = 1f
+            screensaverOverlay.setBlackout(true)
+        }
+        window.attributes = window.attributes.apply {
+            screenBrightness = 0.01f
+        }
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        // Temporarily set Android's screen_off_timeout to 15s (saving original) so hardware backlight powers OFF right on time
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.System.canWrite(this)) {
+            runCatching {
+                val prefs = getSharedPreferences("cyclestudio_prefs", Context.MODE_PRIVATE)
+                if (!prefs.contains("saved_system_screen_timeout")) {
+                    val orig = Settings.System.getInt(contentResolver, Settings.System.SCREEN_OFF_TIMEOUT, 1_800_000)
+                    if (orig > 30_000) {
+                        prefs.edit().putInt("saved_system_screen_timeout", orig).apply()
+                    }
+                }
+                Settings.System.putInt(contentResolver, Settings.System.SCREEN_OFF_TIMEOUT, 15_000)
+            }
+        }
+    }
+
+    private fun wakeFromScreensaver(resetIdle: Boolean) {
+        if (resetIdle) lastUserActivityMs = System.currentTimeMillis()
+        if (!screensaverActive && !standbyTriggered) return
+        screensaverActive = false
+        standbyTriggered = false
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.attributes = window.attributes.apply {
+            screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        }
+        restoreSystemScreenTimeout()
+        if (::screensaverOverlay.isInitialized && screensaverOverlay.visibility == View.VISIBLE) {
+            screensaverOverlay.animate().cancel()
+            screensaverOverlay.animate().alpha(0f).setDuration(180L).withEndAction {
+                screensaverOverlay.visibility = View.GONE
+                screensaverOverlay.setBlackout(false)
+            }.start()
+        }
+    }
+
+    private fun restoreSystemScreenTimeout() {
+        val prefs = getSharedPreferences("cyclestudio_prefs", Context.MODE_PRIVATE)
+        if (!prefs.contains("saved_system_screen_timeout")) return
+        val orig = prefs.getInt("saved_system_screen_timeout", 1_800_000)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.System.canWrite(this)) {
+            runCatching {
+                Settings.System.putInt(contentResolver, Settings.System.SCREEN_OFF_TIMEOUT, orig)
+                prefs.edit().remove("saved_system_screen_timeout").apply()
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -531,6 +671,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        restoreSystemScreenTimeout()
         runCatching { unregisterReceiver(screenWakeReceiver) }
     }
 
@@ -747,8 +888,17 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+        screensaverOverlay = ScreensaverOverlayView(this).apply {
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+
         rootStack.addView(shell)
         rootStack.addView(welcomeOverlay)
+        rootStack.addView(screensaverOverlay)
         return rootStack
     }
 
@@ -872,7 +1022,11 @@ class MainActivity : AppCompatActivity() {
             background = UiKit.pillDrawable("#1E293B", "#334155")
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = 8 }
             addView(UiKit.makeIconView(this@MainActivity, AppIcon.VOLUME, 20, "#CBD5E1"))
-            setOnClickListener { QuickControlsPanel.showDialog(this@MainActivity) }
+            setOnClickListener {
+                QuickControlsPanel.showDialog(this@MainActivity) {
+                    startScreensaverManually()
+                }
+            }
         }
 
         clockTv = TextView(this).apply {
@@ -1798,6 +1952,44 @@ class MainActivity : AppCompatActivity() {
             }
         }
         otaCard.addView(otaTextCol)
+        val ssToggleBtn = UiKit.makeButton(
+            this,
+            if (screensaverEnabled) "Standby: 15m" else "Standby: OFF",
+            if (screensaverEnabled) "#0B291E" else "#1E293B",
+            if (screensaverEnabled) "#10B981" else "#475569",
+            if (screensaverEnabled) "#6EE7B7" else "#94A3B8",
+            12.5f,
+            14,
+            9
+        ) {}.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { rightMargin = 8 }
+        }
+        ssToggleBtn.setOnClickListener {
+            screensaverEnabled = !screensaverEnabled
+            getSharedPreferences("cyclestudio_prefs", Context.MODE_PRIVATE).edit()
+                .putBoolean("screensaver_enabled", screensaverEnabled)
+                .apply()
+            ssToggleBtn.text = if (screensaverEnabled) "Standby: 15m" else "Standby: OFF"
+            ssToggleBtn.background = UiKit.pillDrawable(
+                if (screensaverEnabled) "#0B291E" else "#1E293B",
+                if (screensaverEnabled) "#10B981" else "#475569"
+            )
+            ssToggleBtn.setTextColor(Color.parseColor(if (screensaverEnabled) "#6EE7B7" else "#94A3B8"))
+            if (!screensaverEnabled) wakeFromScreensaver(resetIdle = true)
+        }
+        val ssPreviewBtn = UiKit.makeButton(this, "Screensaver", "#1E293B", "#475569", "#CBD5E1", 12.5f, 14, 9) {
+            startScreensaverManually()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { rightMargin = 8 }
+        }
+        otaCard.addView(ssToggleBtn)
+        otaCard.addView(ssPreviewBtn)
         otaCard.addView(otaActionBtn)
         root.addView(otaCard)
 
@@ -2558,6 +2750,10 @@ class MainActivity : AppCompatActivity() {
         hr: HrState,
         ftms: FtmsState
     ) {
+        if (snap.cadenceRpm >= 5 || (sess.isRecording && !sess.isPaused)) {
+            lastUserActivityMs = System.currentTimeMillis()
+            if (screensaverActive) wakeFromScreensaver(resetIdle = false)
+        }
         val avatarKey = "${rider.id}|${rider.photoPath}|${rider.avatarColor}|${rider.initials}"
         if (avatarKey != lastHeaderAvatarKey) {
             lastHeaderAvatarKey = avatarKey
